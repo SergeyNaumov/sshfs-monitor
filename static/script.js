@@ -33,8 +33,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
             // Точка монтирования
             const mountPointCell = document.createElement("td");
-            mountPointCell.textContent = info.mount_point;
+            mountPointCell.innerHTML = `<a href="file://${info.mount_point}">${info.mount_point}</a>`;
             row.appendChild(mountPointCell);
+            // const link = document.createElement("a");
+            // link.href = "#";
+            // link.textContent = info.mount_point;
+            // link.onclick = (e) => {
+            //   e.preventDefault();
+            //   if (confirm(`Открыть папку ${info.mount_point} в файловом менеджере?`)) {
+            //     window.open(`file://${info.mount_point}`, '_blank');
+            //   }
+            // };
+            // mountPointCell.appendChild(link);
+            // row.appendChild(mountPointCell);
 
             // Состояние
             const statusCell = document.createElement("td");
