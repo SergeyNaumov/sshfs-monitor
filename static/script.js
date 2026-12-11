@@ -4,61 +4,72 @@ document.addEventListener("DOMContentLoaded", () => {
 
     let allConnections = [];
 
-    // Функция для обновления таблицы
     async function updateTable() {
         try {
             const response = await fetch("/connections");
             const connections = await response.json();
-
-            console.log("Загруженные соединения:", connections); // Отладка: вывод загруженных данных
-
-            allConnections = Object.entries(connections); // Сохраняем все соединения
-            applyFilter(); // Применяем текущий фильтр
+            allConnections = Object.entries(connections);
+            applyFilter();
         } catch (error) {
             console.error("Ошибка при загрузке данных:", error);
         }
     }
 
-    // Функция для отрисовки таблицы
+    function stateCell(info) {
+        const cell = document.createElement("td");
+        if (!info.mounted) {
+            cell.textContent = "Не смонтировано";
+            cell.style.color = info.desired ? "red" : "gray";
+        } else if (info.healthy) {
+            cell.textContent = "Смонтировано, здорово";
+            cell.style.color = "green";
+        } else {
+            cell.textContent = "Смонтировано, но не отвечает";
+            cell.style.color = "orange";
+        }
+        return cell;
+    }
+
+    function detailsCell(info) {
+        const cell = document.createElement("td");
+        const parts = [];
+        if (info.attempts > 0) parts.push(`попыток: ${info.attempts}`);
+        if (info.last_error) parts.push(info.last_error);
+        cell.textContent = parts.join("; ");
+        cell.style.color = "#666";
+        cell.style.fontSize = "0.85em";
+        cell.title = info.last_error || "";
+        return cell;
+    }
+
     function renderTable(data) {
-        tableBody.innerHTML = ""; // Очищаем таблицу
+        tableBody.innerHTML = "";
 
         data.forEach(([name, info]) => {
             const row = document.createElement("tr");
 
-            // Имя соединения
             const nameCell = document.createElement("td");
             nameCell.textContent = name;
             row.appendChild(nameCell);
 
-            // Точка монтирования
             const mountPointCell = document.createElement("td");
             mountPointCell.innerHTML = `<a href="file://${info.mount_point}">${info.mount_point}</a>`;
             row.appendChild(mountPointCell);
-            // const link = document.createElement("a");
-            // link.href = "#";
-            // link.textContent = info.mount_point;
-            // link.onclick = (e) => {
-            //   e.preventDefault();
-            //   if (confirm(`Открыть папку ${info.mount_point} в файловом менеджере?`)) {
-            //     window.open(`file://${info.mount_point}`, '_blank');
-            //   }
-            // };
-            // mountPointCell.appendChild(link);
-            // row.appendChild(mountPointCell);
 
-            // Состояние
-            const statusCell = document.createElement("td");
-            statusCell.textContent = info.mounted ? "Смонтировано" : "Не смонтировано";
-            statusCell.style.color = info.mounted ? "green" : "red";
-            row.appendChild(statusCell);
+            row.appendChild(stateCell(info));
+            row.appendChild(detailsCell(info));
 
-            // Кнопки действий
             const actionsCell = document.createElement("td");
+
             const mountButton = document.createElement("button");
             mountButton.textContent = "Монтировать";
             mountButton.disabled = info.mounted;
             mountButton.onclick = () => mountConnection(name);
+
+            const remountButton = document.createElement("button");
+            remountButton.textContent = "Перемонтировать";
+            remountButton.disabled = !info.mounted && !info.desired;
+            remountButton.onclick = () => remountConnection(name);
 
             const umountButton = document.createElement("button");
             umountButton.textContent = "Размонтировать";
@@ -66,6 +77,7 @@ document.addEventListener("DOMContentLoaded", () => {
             umountButton.onclick = () => unmountConnection(name);
 
             actionsCell.appendChild(mountButton);
+            actionsCell.appendChild(remountButton);
             actionsCell.appendChild(umountButton);
             row.appendChild(actionsCell);
 
@@ -73,52 +85,37 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Функция для применения фильтра
     function applyFilter() {
         const query = searchInput.value.toLowerCase();
         if (!query) {
-            renderTable(allConnections); // Если запрос пустой, показываем все соединения
+            renderTable(allConnections);
             return;
         }
-
-        // Фильтруем соединения: ищем вхождение текста в любом месте имени
-        const filtered = allConnections.filter(([name]) => {
-            const match = name.toLowerCase().includes(query);
-
-            return match;
-        });
-
+        const filtered = allConnections.filter(([name]) => name.toLowerCase().includes(query));
         renderTable(filtered);
     }
 
-    // Функция для фильтрации соединений
-    async function filterConnections() {
-        applyFilter();
-    }
-
-    // Привязываем функцию к событию oninput
-    searchInput.oninput = filterConnections;
-
-    // Функция для монтирования
-    async function mountConnection(name) {
+    async function post(url) {
         try {
-            await fetch(`/connections/${name}/mount`, { method: "POST" });
-            updateTable(); // Обновляем таблицу с учётом фильтра
+            const res = await fetch(url, { method: "POST" });
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({}));
+                throw new Error(body.detail || `HTTP ${res.status}`);
+            }
         } catch (error) {
-            console.error("Ошибка при монтировании:", error);
+            console.error("Ошибка запроса:", url, error);
+            alert(`${url}: ${error.message}`);
+        } finally {
+            updateTable();
         }
     }
 
-    // Функция для размонтирования
-    async function unmountConnection(name) {
-        try {
-            await fetch(`/connections/${name}/umount`, { method: "POST" });
-            updateTable(); // Обновляем таблицу с учётом фильтра
-        } catch (error) {
-            console.error("Ошибка при размонтировании:", error);
-        }
-    }
+    const mountConnection = (name) => post(`/connections/${name}/mount`);
+    const remountConnection = (name) => post(`/connections/${name}/remount`);
+    const unmountConnection = (name) => post(`/connections/${name}/umount`);
 
-    // Обновляем таблицу при загрузке страницы
+    searchInput.oninput = applyFilter;
+
     updateTable();
+    setInterval(updateTable, 5000);
 });

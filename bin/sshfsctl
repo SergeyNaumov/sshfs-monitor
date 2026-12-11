@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""sshfsctl — CLI for sshfs_connections.conf (single source of truth).
+
+Commands:
+  list                 show all sections and their state
+  status NAME           probe one section (readdir with timeout)
+  mount NAME [--sudo]   mount via canonical options
+  umount NAME            unmount
+  remount NAME [--sudo] cleanup + mount
+  doctor                 check everything: mounts, fuse.conf, stale sockets
+  gen-aliases            print bash alias wrappers for all sections
+
+Config: ./sshfs_connections.conf next to this script's parent dir,
+override with SSHFS_MONITOR_CONF env var.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import mountlib  # noqa: E402
+from mountlib import MountError, read_config  # noqa: E402
+
+
+def _ok(s: str) -> str:
+    return f"\033[1;32m{s}\033[0m"
+
+
+def _bad(s: str) -> str:
+    return f"\033[1;31m{s}\033[0m"
+
+
+def _warn(s: str) -> str:
+    return f"\033[1;33m{s}\033[0m"
+
+
+def cmd_list(_args) -> int:
+    cfg = read_config()
+    rows = []
+    for name in sorted(cfg.sections()):
+        try:
+            sec = mountlib.get_section(cfg, name)
+        except MountError as e:
+            rows.append((name, "-", _bad(str(e))))
+            continue
+        mounted = mountlib.is_mounted(sec.mount_point)
+        probe = mountlib.probe_health(sec.mount_point, timeout=3.0)
+        if probe.healthy:
+            state = _ok("healthy")
+        elif mounted:
+            state = _bad(f"dead (errno={probe.errno}) {probe.detail}")
+        else:
+            state = "not mounted"
+        rows.append((name, sec.mount_point, state))
+    width = max((len(r[0]) for r in rows), default=6)
+    for name, mp, state in rows:
+        print(f"{name:<{width}}  {mp:<30}  {state}")
+    return 0
+
+
+def _section(args) -> mountlib.Section:
+    cfg = read_config()
+    return mountlib.get_section(cfg, args.name)
+
+
+def cmd_status(args) -> int:
+    sec = _section(args)
+    mounted = mountlib.is_mounted(sec.mount_point)
+    probe = mountlib.probe_health(sec.mount_point, timeout=args.timeout)
+    print(f"section:      {sec.name}")
+    print(f"remote:       {sec.remote_user}@{sec.remote_host}:{sec.remote_port}{sec.remote_path}")
+    print(f"mount_point:  {sec.mount_point}")
+    print(f"in /proc/mounts: {mounted}")
+    print(f"healthy:      {_ok('yes') if probe.healthy else _bad(f'no ({probe.detail})')}")
+    return 0 if probe.healthy else 1
+
+
+def cmd_mount(args) -> int:
+    sec = _section(args)
+    try:
+        mountlib.do_mount(sec, sudo=args.sudo)
+    except MountError as e:
+        print(_bad(f"mount failed: {e}"), file=sys.stderr)
+        return 1
+    probe = mountlib.probe_health(sec.mount_point, timeout=3.0)
+    if probe.healthy:
+        print(_ok(f"{sec.name} mounted at {sec.mount_point}"))
+        return 0
+    print(_bad(f"mounted but unhealthy: {probe.detail}"), file=sys.stderr)
+    return 1
+
+
+def cmd_umount(args) -> int:
+    sec = _section(args)
+    try:
+        mountlib.do_umount(sec.mount_point)
+    except MountError as e:
+        print(_bad(str(e)), file=sys.stderr)
+        return 1
+    print(_ok(f"{sec.name} unmounted"))
+    return 0
+
+
+def cmd_remount(args) -> int:
+    sec = _section(args)
+    mountlib.cleanup_mount(sec.mount_point)
+    import time
+
+    time.sleep(0.5)
+    return cmd_mount(args)
+
+
+def cmd_doctor(_args) -> int:
+    problems = 0
+    cfg = read_config()
+    print("sections:")
+    for name in sorted(cfg.sections()):
+        try:
+            sec = mountlib.get_section(cfg, name)
+        except MountError as e:
+            print(f"  {name}: {_bad(str(e))}")
+            problems += 1
+            continue
+        mounted = mountlib.is_mounted(sec.mount_point)
+        probe = mountlib.probe_health(sec.mount_point, timeout=3.0)
+        if probe.healthy:
+            print(f"  {name}: {_ok('healthy')}")
+        elif mounted:
+            print(f"  {name}: {_bad(f'dead (errno={probe.errno})')}")
+            problems += 1
+        else:
+            print(f"  {name}: not mounted")
+
+    # fuse.conf
+    try:
+        with open("/etc/fuse.conf") as f:
+            if "user_allow_other" in f.read():
+                print("fuse.conf: user_allow_other present")
+            else:
+                print(_warn("fuse.conf: user_allow_other missing (needed for non-root mounts)"))
+    except OSError as e:
+        print(_warn(f"fuse.conf unreadable: {e}"))
+
+    # stale control sockets
+    import glob
+    import time as _t
+
+    stale = 0
+    for sock in glob.glob(os.path.expanduser("~/.ssh/cm/*")) + glob.glob("/root/.ssh/cm/*"):
+        try:
+            if _t.time() - os.stat(sock).st_mtime > 7200:
+                stale += 1
+        except OSError:
+            pass
+    if stale:
+        print(_warn(f"{stale} control socket(s) older than 2h — run scripts/clean-stale-controls.sh"))
+    else:
+        print("no stale control sockets")
+    return 0
+
+
+def cmd_gen_aliases(_args) -> int:
+    cfg = read_config()
+    print("# generated by sshfsctl gen-aliases — append to ~/.bashrc")
+    for name in sorted(cfg.sections()):
+        safe = name.replace(".", "_")
+        print(f"alias {safe}_mount='sshfsctl mount {name}'")
+        print(f"alias {safe}_umount='sshfsctl umount {name}'")
+        print(f"alias {safe}_status='sshfsctl status {name}'")
+        print(f"alias {safe}_remount='sshfsctl remount {name}'")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="sshfsctl", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("list", help="show all sections")
+    sp.set_defaults(func=cmd_list)
+
+    sp = sub.add_parser("status", help="probe one section")
+    sp.add_argument("name")
+    sp.add_argument("--timeout", type=float, default=3.0)
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("mount", help="mount a section")
+    sp.add_argument("name")
+    sp.add_argument("--sudo", action="store_true", help="use sudo (root-owned mount points)")
+    sp.set_defaults(func=cmd_mount)
+
+    sp = sub.add_parser("umount", help="unmount a section")
+    sp.add_argument("name")
+    sp.set_defaults(func=cmd_umount)
+
+    sp = sub.add_parser("remount", help="cleanup + mount")
+    sp.add_argument("name")
+    sp.add_argument("--sudo", action="store_true")
+    sp.set_defaults(func=cmd_remount)
+
+    sp = sub.add_parser("doctor", help="check mounts, fuse.conf, stale sockets")
+    sp.set_defaults(func=cmd_doctor)
+
+    sp = sub.add_parser("gen-aliases", help="print bash alias wrappers")
+    sp.set_defaults(func=cmd_gen_aliases)
+
+    args = p.parse_args()
+    try:
+        return args.func(args)
+    except MountError as e:
+        print(_bad(str(e)), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,1 +1,3 @@
 sshfs_connections.conf
+__pycache__/
+*.pyc
