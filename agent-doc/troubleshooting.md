@@ -10,7 +10,7 @@
 | First ssh connect hangs ~seconds then works | stale ControlMaster socket | `bash scripts/clean-stale-controls.sh`; sockets now under `~/.ssh/cm/%C` |
 | sshfs mount fails: bad mount point | mount dir missing | service creates it (`ensure_mount_dir`); CLI does too |
 | Mount OK in /proc/mounts but `ls` hangs | FUSE backend dead, /proc lies | trust `probe_health`/`sshfsctl status`, not /proc/mounts |
-| Repeated connect attempts get banned | server-side CrowdSec / PerSourcePenalties | backoff caps at 300s; don't tight-loop manually; check fail2ban/crowdsec on target |
+| Repeated connect attempts get banned | server-side CrowdSec / PerSourcePenalties / `iptables recent` (4 NEW conns/60 s) | since 2026-12: base backoff 30s and 130s floor after reset/timeout (one failed connect alone burns 4 SYN retransmits), so the ban window expires; check `ipset`/`xt_recent` and allowlist the IP if it keeps happening |
 | `allow_other` mount fails as normal user | no `user_allow_other` in /etc/fuse.conf | root script ensures it; or mount as root |
 | ekohim_mount fails | legacy alias used `-P 24242` (scp flag) instead of `-p` | use generated `ekohim_mount` wrapper (sshfsctl) |
 | cms1 alias broken | stray space in remote spec (`host :/`) | fixed in ~/.bashrc; prefer sshfsctl wrapper |

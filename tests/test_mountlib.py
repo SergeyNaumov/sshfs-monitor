@@ -126,11 +126,32 @@ class TestBackoff(unittest.TestCase):
     def test_backoff_grows_and_caps(self):
         import app as app_module
         delays = [app_module.backoff_delay(i) for i in range(10)]
-        # base 5s: attempt 0 -> ~5s, attempt 6+ -> capped at 300 (+/-25%)
-        self.assertLess(delays[0], 10)
-        for d in delays[6:]:
+        # base 30s: attempt 0 -> ~30s, attempt 4+ -> capped at 300 (+/-25%)
+        self.assertGreaterEqual(delays[0], 30 * 0.75)
+        self.assertLessEqual(delays[0], 30 * 1.25)
+        for d in delays[4:]:
             self.assertGreaterEqual(d, 300 * 0.75)
             self.assertLessEqual(d, 300 * 1.25)
+
+    def test_connection_error_detection(self):
+        import app as app_module
+        for msg in (
+            "read: Connection reset by peer",
+            "ssh: connect to host x port 7725: Connection timed out",
+            "mount timed out",
+            "connect: Network is unreachable",
+        ):
+            self.assertTrue(app_module.is_connection_error(msg), msg)
+        for msg in ("", "mounted but unhealthy: ENOENT", "permission denied"):
+            self.assertFalse(app_module.is_connection_error(msg), msg)
+
+    def test_cooldown_exceeds_recent_window(self):
+        # Server-side rule: >=4 NEW conns / 60 s per IP -> DROP, and one failed
+        # connect burns 4 SYN retransmits within ConnectTimeout=10 s. A retry
+        # sooner than window + retransmit tail would only refresh the ban.
+        import app as app_module
+        self.assertGreater(app_module.RECENT_WINDOW_COOLDOWN, 70.0)
+        self.assertLess(app_module.backoff_delay(0), app_module.RECENT_WINDOW_COOLDOWN)
 
 
 if __name__ == "__main__":

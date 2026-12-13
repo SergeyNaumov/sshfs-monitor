@@ -46,15 +46,42 @@ Server side (if you control it, /etc/ssh/sshd_config):
 
 ## ControlMaster / multiplexing
 
-- Interactive ssh: keep multiplexing for speed
-  (`ControlMaster auto`, `ControlPath ~/.ssh/cm/%C`, `ControlPersist 10m`).
-  `%C` = hash of host/user/port — stable, no length issues.
+- Multiplexing is global now: one `Host *` block at the end of
+  `~/.ssh/config` and `/root/.ssh/config` sets
+  `ControlMaster auto`, `ControlPath ~/.ssh/cm/%C`, `ControlPersist 10m`.
+  `%C` = hash of host/user/port — stable, no length issues, one scheme for
+  names and bare IPs alike.
+- Root config: `sudo bash scripts/fix-root-ssh-multiplexing.sh --normalize`
+  (idempotent, backs up, comments out older per-host `Control*` lines that
+  would otherwise win by first-match).
+- Interactive ssh: keep multiplexing for speed. Aliases matter: `spider`,
+  `svparser01.trade.su`, `vm15.trade.su` and `185.76.253.217` are the same
+  host, and the IP is listed in the host block, so nothing has to fall back
+  to a bare-IP connection with its own socket.
 - Stale sockets after master death: `scripts/clean-stale-controls.sh`
   removes sockets older than N minutes (default 120).
 - Mounts never multiplex (invariant): each sshfs owns its TCP connection.
+  That is why the server-side connect-rate rules below still matter for
+  mounts even when interactive ssh reuses a single master.
 
 ## Server-side protections to be aware of
 
+- **iptables `recent` connect-rate rule** (seen on vm15/spider and
+  stg_w01/stg_w02): on the SSH port,
+  `-m recent --set --name ssh_attack` then
+  `--update --seconds 60 --hitcount 4 -j DROP`. Four NEW TCP connections
+  from one source IP in 60 s drop the whole IP — ICMP still answers, web
+  ports work, SSH times out ("Connection reset by peer" from sshfs).
+  - One failed connect already emits 4 SYN retransmits inside
+    `ConnectTimeout=10`, so a single flaky attempt can trip it.
+  - Each dropped SYN refreshes the entry, so a retry loop never lets the
+    ban expire. Hence the 130 s floor in `app.py` after connection errors.
+  - Diagnosis: `cat /proc/net/xt_recent/ssh_attack`, counters in
+    `iptables -L tcp_packets -n -v`; allowlist via the host's `ipset`
+    (`corporate`) or an explicit ACCEPT above the `recent` rules.
+  - Workaround when blocked: `ssh -J web01.trade.su -p<port> user@host`
+    (different source IP) and clear the entry:
+    `echo -<ip> > /proc/net/xt_recent/ssh_attack` as root.
 - **CrowdSec / fail2ban**: repeated failed or rapid connects -> IP ban with
   growing duration. Backoff in this project mitigates; if banned, wait out
   the penalty or allowlist from the server.

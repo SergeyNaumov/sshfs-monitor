@@ -53,8 +53,11 @@ Started on app startup (`asyncio.create_task`, loop every 5s):
 - For each desired section: probe health in a worker thread with timeout.
 - Healthy -> reset attempts counter.
 - Dead/missing -> increment attempts, schedule recovery via
-  `backoff_delay(attempts)`: base 5s, x2 per attempt, cap 300s, +/-25%
-  jitter. Recovery = cleanup + mount; on success attempts reset to 0.
+  `backoff_delay(attempts)`: base 30s, x2 per attempt, cap 300s, +/-25%
+  jitter. For connection-level failures (`is_connection_error`) the delay is
+  floored at 130s so a server-side "4 NEW conns/60 s" ban window expires,
+  including the SYN retransmit tail of the failed attempt itself.
+  Recovery = cleanup + mount; on success attempts reset to 0.
 
 ## Startup adoption
 

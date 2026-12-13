@@ -31,8 +31,22 @@ logging.basicConfig(
 logger = logging.getLogger("sshfs-monitor")
 
 CHECK_INTERVAL = 5.0        # seconds between full sweeps
-BACKOFF_BASE = 5.0          # first retry delay after a failure
+BACKOFF_BASE = 30.0         # first retry delay after a failure
 BACKOFF_MAX = 300.0         # cap for exponential backoff
+# Servers with anti-bruteforce policing (iptables recent: >=4 NEW conns/60 s per
+# source IP) DROP the client IP, and every retry refreshes that window. One
+# failed connect already emits 4 SYN retransmits within ConnectTimeout=10, which
+# is enough to trip the rule, so after a connection-level failure we wait well
+# past the window (~60 s) plus the retransmit tail (~10 s).
+RECENT_WINDOW_COOLDOWN = 130.0
+CONNECTION_ERRORS = (
+    "connection reset",
+    "timed out",
+    "connection refused",
+    "no route to host",
+    "network is unreachable",
+    "broken pipe",
+)
 HEALTH_TIMEOUT = 3.0        # per-mount readdir timeout
 MOUNT_TIMEOUT = 60.0        # subprocess timeout for a mount attempt
 
@@ -68,6 +82,12 @@ def backoff_delay(attempts: int) -> float:
     """Exponential backoff with jitter: base * 2^attempts, capped, +/-25%."""
     delay = min(BACKOFF_BASE * (2 ** attempts), BACKOFF_MAX)
     return delay * random.uniform(0.75, 1.25)
+
+
+def is_connection_error(message: str) -> bool:
+    """True when a failure looks like the network/endpoint, not the mount setup."""
+    msg = (message or "").lower()
+    return any(token in msg for token in CONNECTION_ERRORS)
 
 
 async def check_section(name: str) -> ProbeResult:
@@ -186,7 +206,12 @@ async def recover_section(name: str) -> None:
         logger.info("%s recovered", name)
     except HTTPException as e:
         st.last_error = str(e.detail)
-        logger.error("recover %s failed: %s", name, e.detail)
+        # Endpoint-level failure: give the server's "4 NEW conns / 60 s"
+        # window time to expire instead of refreshing the ban right away.
+        if is_connection_error(st.last_error):
+            delay = max(delay, RECENT_WINDOW_COOLDOWN)
+            st.next_retry = time.monotonic() + delay
+        logger.error("recover %s failed: %s (next retry in ~%.0fs)", name, e.detail, delay)
     except Exception as e:  # noqa: BLE001
         st.attempts += 1
         st.last_error = str(e)

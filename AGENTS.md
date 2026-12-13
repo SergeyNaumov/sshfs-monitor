@@ -24,6 +24,7 @@ SSHFS_MONITOR_CONF=./sshfs_connections.conf \
 | `sshfs_connections.conf` | INI config, one section per host (gitignored) |
 | `static/` | Minimal web UI |
 | `scripts/apply-root-changes.sh` | Root fixes: /root/.ssh/config, systemd unit |
+| `scripts/fix-root-ssh-multiplexing.sh` | Root: one `ControlMaster auto` + `%C` scheme for all hosts |
 | `scripts/clean-stale-controls.sh` | Remove dead SSH control sockets |
 | `tests/test_mountlib.py` | unittest suite (no root, no network) |
 
@@ -36,8 +37,11 @@ SSHFS_MONITOR_CONF=./sshfs_connections.conf \
    Explicit umount sets `desired=false` and stops recovery.
 3. **Health = real readdir.** `/proc/mounts` alone lies about dead FUSE
    mounts; `mountlib.probe_health` does scandir in a thread with timeout.
-4. **Backoff, never tight-loop.** Recovery delays: 5s base, x2 per attempt,
-   cap 300s, jitter +/-25%. Reset on success.
+4. **Backoff, never tight-loop.** Recovery delays: 30s base, x2 per attempt,
+   cap 300s, jitter +/-25%. Connection-level errors (reset/timeout/refused)
+   get a floor of 130s: servers with a "4 NEW conns/60 s" anti-bruteforce rule
+   DROP the client IP, and one failed connect already burns 4 SYN retransmits,
+   so a faster retry would only refresh that ban. Reset on success.
 5. **No multiplexing for mounts.** Mount commands pass
    `ControlMaster=no ControlPath=none`: a dead master socket must not be
    able to kill an sshfs mount.

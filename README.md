@@ -15,6 +15,7 @@ python3 -m venv .venv && .venv/bin/pip install fastapi uvicorn
 # config: one INI section per host, see agent-doc/config.md
 cp sshfs_connections.conf.example sshfs_connections.conf  # then edit
 sudo bash scripts/apply-root-changes.sh   # installs systemd unit, fixes /root/.ssh/config
+sudo bash scripts/fix-root-ssh-multiplexing.sh --normalize   # one ControlMaster scheme for all hosts
 ```
 
 ## Use
